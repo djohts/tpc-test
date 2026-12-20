@@ -1,0 +1,64 @@
+name: Cache test
+
+on:
+  push:
+    branches:
+      - cache-test
+
+permissions:
+  contents: read
+
+jobs:
+  fill:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: djohts/tpc-truckersmp
+          ref: d3e3232cd3125e2ad9222a44e491bc7ae884ba3b
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+          GOOS: windows
+          GOARCH: amd64
+        run: go build -o out/tpc-dev.exe -v -trimpath -ldflags="-s -w" .
+
+  test:
+    needs: fill
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [true, false]
+        run: [1, 2, 3]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: djohts/tpc-truckersmp
+          ref: d3e3232cd3125e2ad9222a44e491bc7ae884ba3b
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: ${{ matrix.cache }}
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+          GOOS: windows
+          GOARCH: amd64
+        run: go build -o out/tpc-dev.exe -v -trimpath -ldflags="-s -w" .
