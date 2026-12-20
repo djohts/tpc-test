@@ -1,0 +1,49 @@
+name: Blacksmith test
+
+on:
+  push:
+    branches:
+      - blacksmith-test
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [blacksmith-2vcpu-ubuntu-2404, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Runner info
+        run: |
+          echo "name=$RUNNER_NAME env=$RUNNER_ENVIRONMENT cpus=$(nproc)"
+          . /etc/os-release && echo "$PRETTY_NAME"
+          gh --version | head -1
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26.4"
+          cache: false
+
+      - name: Build
+        env:
+          CGO_ENABLED: 0
+          GOOS: windows
+          GOARCH: amd64
+        run: go build -o out/tpc-${{ matrix.runner }}.exe -trimpath -ldflags="-s -w" .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: out/tpc-${{ matrix.runner }}.exe
+          archive: false
+          if-no-files-found: error
