@@ -6,35 +6,26 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/log"
+	"charm.land/huh/v2"
+	"charm.land/log/v2"
 	"github.com/djohts/tpc-truckersmp/config"
 	"github.com/djohts/tpc-truckersmp/constants"
-	"github.com/djohts/tpc-truckersmp/downloader"
 	"github.com/djohts/tpc-truckersmp/updater"
 	"github.com/djohts/tpc-truckersmp/utils"
 	"github.com/djohts/tpc-truckersmp/watcher"
 )
 
 func main() {
-	fmt.Println("tpc-truckersmp", "v"+constants.APP_VERSION, "by djohts")
-
-	if !utils.IsFile("SII_Decrypt.exe") {
-		log.Warn("SII_Decrypt.exe not found, downloading...")
-		success, err := downloader.DownloadSiiDecrypt()
-		if err != nil {
-			utils.HandleError(err)
-		} else if success {
-			log.Info("SII_Decrypt.exe downloaded successfully")
-		} else {
-			utils.HandleError(errors.New("failed to download SII_Decrypt.exe"))
-		}
-	}
+	log.SetTimeFormat("15:04:05")
+	fmt.Println("tpc-truckersmp", "version", constants.APP_VERSION, "by djohts")
 
 	log.Info("================= TPC For TruckersMP =================")
+	log.Info("GitHub: https://github.com/djohts/tpc-truckersmp      ")
 	log.Info("Usage: 0. Type g_debug_camera 1 in console (only once)")
-	log.Info("       1. Alt+F12 to save coordinate of freecam")
-	log.Info("       2. Make a quicksave & reload 1-2 seconds later")
+	log.Info("       1. Alt + F12 to save coordinate of freecam     ")
+	log.Info("       2. Make a quicksave & reload it ~1 second later")
+	log.Info("            Note! Making a quicksave is not required  ")
+	log.Info("                    when using auto mode              ")
 	log.Info("======================================================")
 
 	log.Info("Checking for updates...")
@@ -53,7 +44,7 @@ func main() {
 			log.Info("Updating to the latest version...")
 			updated, err := updater.UpdateSelf()
 			if !updated {
-				log.Error("Failed to update", "error", err)
+				log.Error("Failed to update. Please download latest release from GitHub manually and DM me on Discord if you wish this to be fixed.", "error", err)
 			} else {
 				log.Info("Updated successfully.")
 				fmt.Printf("Press Enter to exit...")
@@ -76,6 +67,8 @@ func main() {
 	if config.Get().Debug {
 		log.SetReportCaller(true)
 		log.SetLevel(log.DebugLevel)
+		log.Debug("Debug mode enabled")
+		log.SetTimeFormat("15:04:05.000")
 	}
 
 	if config.Get().Auto && config.Get().Keybinds.Quicksave == "" {

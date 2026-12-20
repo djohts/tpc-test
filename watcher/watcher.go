@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
+	"charm.land/log/v2"
+	decryptgo "github.com/djohts/decrypt-go"
 	"git.tcp.direct/kayos/sendkeys"
 	"github.com/bradhe/stopwatch"
-	"github.com/charmbracelet/log"
 	"github.com/djohts/tpc-truckersmp/config"
 	"github.com/djohts/tpc-truckersmp/constants"
 	"github.com/djohts/tpc-truckersmp/utils"
@@ -57,120 +56,117 @@ func Init() {
 }
 
 func addCamsWatchers() {
-	if ets2Path := filepath.Join(constants.DocumentsPath, constants.ETS); utils.IsDir(ets2Path) {
-		watchPathList = append(watchPathList, filepath.Join(ets2Path, `cams.txt`))
-	}
+	games := []string{constants.ETS, constants.ATS}
 
-	if atsPath := filepath.Join(constants.DocumentsPath, constants.ATS); utils.IsDir(atsPath) {
-		watchPathList = append(watchPathList, filepath.Join(atsPath, `cams.txt`))
+	for _, game := range games {
+		gamePath := filepath.Join(constants.DocumentsPath, game)
+		camsPath := filepath.Join(gamePath, "cams.txt")
+
+		if utils.IsDir(gamePath) && utils.IsFile(camsPath) {
+			watchPathList = append(watchPathList, camsPath)
+		}
 	}
 }
 
 func addSaveWatchers() {
 	for _, profilePath := range profileList {
-		if utils.IsDir(filepath.Join(profilePath, `save`)) {
-			watchPathList = append(watchPathList, filepath.Join(profilePath, `save`))
+		savePath := filepath.Join(profilePath, "save")
+		if utils.IsDir(savePath) {
+			watchPathList = append(watchPathList, savePath)
 		}
 	}
-
-	profileList = profileList[0:0]
+	profileList = nil
 }
 
-func listProfiles(path string, f fs.DirEntry, err error) error {
-	if f == nil {
+func listProfiles(path string, d fs.DirEntry, err error) error {
+	if err != nil || d == nil || !d.IsDir() {
 		return err
 	}
-	if f.IsDir() && filepath.Base(filepath.Dir(path)) == `profiles` {
+	if filepath.Base(filepath.Dir(path)) == "profiles" {
 		profileList = append(profileList, path)
 	}
-
 	return nil
 }
 
 func getProfileList() error {
-	ets2Path, err := getEts2Path()
-	if err == nil {
-		err := filepath.WalkDir(ets2Path, listProfiles)
-		if err != nil {
-			return err
-		}
+	paths := []struct {
+		name string
+		get  func() (string, error)
+	}{
+		{"ETS2", getEts2Path},
+		{"ATS", getAtsPath},
 	}
 
-	atsPath, err := getAtsPath()
-	if err == nil {
-		err := filepath.WalkDir(atsPath, listProfiles)
-		if err != nil {
-			return err
+	for _, p := range paths {
+		if path, err := p.get(); err == nil {
+			if err := filepath.WalkDir(path, listProfiles); err != nil {
+				return err
+			}
 		}
 	}
-
 	return nil
 }
 
 func getEts2Path() (string, error) {
-	ets2Path := filepath.Join(constants.DocumentsPath, constants.ETS)
-	if utils.IsDir(ets2Path) {
-		return ets2Path, nil
-	}
-
-	return "", errors.New("ETS2 not found")
+	return getGamePath(constants.ETS)
 }
 
 func getAtsPath() (string, error) {
-	atsPath := filepath.Join(constants.DocumentsPath, constants.ATS)
-	if utils.IsDir(atsPath) {
-		return atsPath, nil
-	}
-
-	return "", errors.New("ATS not found")
+	return getGamePath(constants.ATS)
 }
 
-func decryptSii(filePath string) (bool, error) {
-	pwd, _ := os.Getwd()
-	cmd := exec.Command(filepath.Join(pwd, "SII_Decrypt.exe"), filePath)
-	buf, err := cmd.Output()
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
-			if exitErr.Sys().(syscall.WaitStatus).ExitStatus() == 1 {
-				return false, nil
-			}
-
-			return false, errors.New(string(buf))
-		}
-
-		return false, errors.New(string(buf))
+func getGamePath(game string) (string, error) {
+	path := filepath.Join(constants.DocumentsPath, game)
+	if utils.IsDir(path) {
+		return path, nil
 	}
-
-	return true, nil
+	return "", fmt.Errorf("%s not found", game)
 }
 
-func readFile(filePath string) ([]string, error) {
-	f, err := os.OpenFile(filePath, os.O_RDONLY, 0644)
+func decryptAndReadSii(filePath string) ([]string, error) {
+	raw, err := os.ReadFile(filePath)
 	if err != nil {
 		return nil, err
 	}
+	log.Debugf("Decrypting %s", utils.FormatPath(filePath, constants.DocumentsPath))
+	decrypted, err := decryptgo.DecryptBinFile(raw)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decrypt %s: %w", filePath, err)
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(decrypted)))
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	return lines, scanner.Err()
+}
 
-	defer f.Close()
-	scanner := bufio.NewScanner(f)
-	scanner.Split(bufio.ScanLines)
+func readFile(filePath string) ([]string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
 
+	scanner := bufio.NewScanner(file)
 	output := make([]string, 0)
+
 	for scanner.Scan() {
 		output = append(output, scanner.Text())
 	}
 
-	return output, nil
+	return output, scanner.Err()
 }
 
-func writeFile(filePath string, outPut string) error {
-	f, err := os.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, 0600)
+func writeFile(filePath string, output string) error {
+	f, err := os.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 
 	defer f.Close()
 	writer := bufio.NewWriter(f)
-	_, err = writer.WriteString(outPut)
+	_, err = writer.WriteString(output)
 	if err != nil {
 		return err
 	}
@@ -182,14 +178,11 @@ func writeFile(filePath string, outPut string) error {
 
 func addPathToWatch(watch *fsnotify.Watcher) error {
 	for _, watchPath := range watchPathList {
-		err := watch.Add(watchPath)
-		if err != nil {
+		if err := watch.Add(watchPath); err != nil {
 			return err
 		}
-
 		log.Info("Monitoring " + utils.FormatPath(watchPath, constants.DocumentsPath))
 	}
-
 	return nil
 }
 
@@ -198,25 +191,49 @@ func watchFiles(watch *fsnotify.Watcher) {
 		select {
 		case ev := <-watch.Events:
 			{
-				if ev.Op&fsnotify.Write == fsnotify.Write {
-					if filepath.Base(ev.Name) == `quicksave` {
-						time.Sleep(500 * time.Millisecond)
+				if ev.Op&fsnotify.Write != fsnotify.Write {
+					continue
+				}
 
-						flushWatch := stopwatch.Start()
-						done, err := flushChange(filepath.Join(ev.Name, `game.sii`))
-						flushWatch.Stop()
-						utils.HandleError(err)
+				base := filepath.Base(ev.Name)
 
-						if done {
-							log.Info("Updated " + utils.FormatPath(filepath.Join(ev.Name, `game.sii`), constants.DocumentsPath) + " (" + fmt.Sprint(flushWatch.Milliseconds().Nanoseconds()) + "ms)")
+				switch base {
+				case "quicksave":
+					log.Debug("quicksave updated")
+
+					const throttleDelay = 250 * time.Millisecond
+					func() {
+						timer := time.NewTimer(throttleDelay)
+						for {
+							select {
+							case ev2 := <-watch.Events:
+								if filepath.Base(ev2.Name) == "quicksave" && ev2.Op&fsnotify.Write == fsnotify.Write {
+									if !timer.Stop() {
+										<-timer.C
+									}
+									timer.Reset(throttleDelay)
+								}
+							case <-timer.C:
+								return
+							}
 						}
-					} else if filepath.Base(ev.Name) == `cams.txt` {
-						err := keyboard.Type(config.Get().Keybinds.Quicksave)
-						utils.HandleError(err)
-						log.Info("Detected cams.txt update, sending quicksave keybind")
+					}()
+
+					flushWatch := stopwatch.Start()
+					done, err := flushChange(filepath.Join(ev.Name, "game.sii"))
+					flushWatch.Stop()
+					utils.HandleError(err)
+
+					if done {
+						log.Infof("Updated %s (%dms)", utils.FormatPath(filepath.Join(ev.Name, "game.sii"), constants.DocumentsPath), flushWatch.Milliseconds().Nanoseconds())
 					}
+				case "cams.txt":
+					err := keyboard.Type(config.Get().Keybinds.Quicksave)
+					utils.HandleError(err)
+					log.Info("Detected cams.txt update, sending quicksave keybind")
 				}
 			}
+
 		case err := <-watch.Errors:
 			{
 				utils.HandleError(err)
@@ -229,25 +246,15 @@ func flushChange(filePath string) (bool, error) {
 	if !utils.IsFile(filePath) {
 		return false, nil
 	}
-	needEdit, err := decryptSii(filePath)
-	if err != nil {
-		return false, err
-	}
-	if !needEdit {
-		return false, nil
-	}
 
-	if !utils.IsFile(filePath) {
-		return false, nil
-	}
-	sii, err := readFile(filePath)
+	sii, err := decryptAndReadSii(filePath)
 	if err != nil {
 		return false, err
 	}
 
-	camsPath := filepath.Join(constants.DocumentsPath, constants.ETS, `cams.txt`)
+	camsPath := filepath.Join(constants.DocumentsPath, constants.ETS, "cams.txt")
 	if strings.Contains(filePath, constants.ATS) {
-		camsPath = filepath.Join(constants.DocumentsPath, constants.ATS, `cams.txt`)
+		camsPath = filepath.Join(constants.DocumentsPath, constants.ATS, "cams.txt")
 	}
 	if !utils.IsFile(camsPath) {
 		return false, nil
@@ -259,10 +266,7 @@ func flushChange(filePath string) (bool, error) {
 
 	if len(cams) > 0 {
 		location, rotation := parseCamsCoordinate(cams)
-		output, err := editSii(sii, location, rotation)
-		if err != nil {
-			return false, err
-		}
+		output := editSii(sii, location, rotation)
 
 		if !utils.IsFile(filePath) {
 			return false, nil
@@ -278,61 +282,106 @@ func flushChange(filePath string) (bool, error) {
 }
 
 func parseCamsCoordinate(cams []string) (string, string) {
-	camCoordinate := strings.ReplaceAll(cams[len(cams)-1], `;`, `,`)
-	location := strings.Split(camCoordinate, ` , `)[1]
-	rotation := strings.Split(camCoordinate, ` , `)[2]
-	rotation = strings.Replace(rotation, `,`, `;`, 1)
-	log.Info("Target: " + `(` + location + `) (` + rotation + `)`)
-
+	row := strings.ReplaceAll(cams[len(cams)-1], ";", ",")
+	parts := strings.Split(row, " , ")
+	location := parts[1]
+	rotation := strings.Replace(parts[2], ",", ";", 1)
+	log.Infof("Target: (%s) (%s)", location, rotation)
 	return location, rotation
 }
 
-func editSii(siiArray []string, location string, rotation string) (string, error) {
-	attachTrailer := 0
+func editSii(siiArray []string, location, rotation string) string {
+	cfg := config.Get().Features
+	attachTrailer := cfg.AttachTrailer
+	refuel := cfg.Refuel
+	teleport := cfg.Teleport
+	refuelLevel := fmt.Sprintf("%f", cfg.RefuelRelative)
+
+	assignedVehiclesBlock := getAssignedVehiclesBlock(siiArray)
+	if assignedVehiclesBlock.Vehicle == "" {
+		log.Warn("No assigned vehicles block found, skipping edit")
+		return strings.Join(siiArray, "\n")
+	}
+	inAssignedVehiclesBlock := false
+
+	rot := "(" + rotation + ")"
+	truckNameless := assignedVehiclesBlock.Vehicle
+	truckRot := "(" + rotation + ")"
+	if !teleport {
+		truckRot = "(" + strings.Split(assignedVehiclesBlock.VehiclePlacement, ") (")[1]
+	}
+	hasTrailer := assignedVehiclesBlock.Trailer != ""
+	isTrailerAttached := assignedVehiclesBlock.TrailerAttached
+	shouldTrailerStraighten := hasTrailer && (attachTrailer || (teleport && isTrailerAttached))
+	shouldOverrideTrailer := hasTrailer && attachTrailer && !isTrailerAttached
+
+	var sb strings.Builder
+	sb.Grow(len(strings.Join(siiArray, "\n")) + 512)
+	push := func(s string) {
+		sb.WriteString(s)
+		sb.WriteByte('\n')
+	}
+
 	for i := range siiArray {
-		if strings.HasPrefix(siiArray[i], " assigned_trailer: _nameless") {
-			attachTrailer = 1
-		} else if strings.HasPrefix(siiArray[i], " assigned_trailer_connected: false") && attachTrailer == 1 {
-			attachTrailer = 2
-			siiArray[i] = " assigned_trailer_connected: true"
-		} else if strings.HasPrefix(siiArray[i], " nav_node_position:") && attachTrailer == 2 {
-			siiArray[i] = " nav_node_position: (0, 0, 0)"
-		} else if strings.HasPrefix(siiArray[i], " truck_placement:") {
-			siiArray[i] = " truck_placement: " + `(` + location + `) (` + rotation + `)`
-		} else if strings.HasPrefix(siiArray[i], " trailer_placement:") {
-			siiArray[i] = ` trailer_placement: (0, 0, 0) (` + rotation + `)`
-		} else if strings.HasPrefix(siiArray[i], " slave_trailer_placements[") {
-			siiArray[i] = strings.Split(siiArray[i], `: `)[0] + `: (0, 0, 0) (` + rotation + `)`
-		} else if strings.HasPrefix(siiArray[i], " trailer_body_wear:") {
-			siiArray[i] = " trailer_body_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " trailer_body_wear_unfixable:") {
-			siiArray[i] = " trailer_body_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " chassis_wear:") {
-			siiArray[i] = " chassis_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " chassis_wear_unfixable:") {
-			siiArray[i] = " chassis_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " engine_wear:") {
-			siiArray[i] = " engine_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " engine_wear_unfixable:") {
-			siiArray[i] = " engine_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " transmission_wear:") {
-			siiArray[i] = " transmission_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " transmission_wear_unfixable:") {
-			siiArray[i] = " transmission_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " cabin_wear:") {
-			siiArray[i] = " cabin_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " cabin_wear_unfixable:") {
-			siiArray[i] = " cabin_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " wheels_wear:") {
-			siiArray[i] = " wheels_wear: 0"
-		} else if strings.HasPrefix(siiArray[i], " wheels_wear_unfixable:") {
-			siiArray[i] = " wheels_wear_unfixable: 0"
-		} else if strings.HasPrefix(siiArray[i], " wheels_wear[") {
-			siiArray[i] = ""
-		} else if strings.HasPrefix(siiArray[i], " wheels_wear_unfixable[") {
-			siiArray[i] = ""
+		line := siiArray[i]
+
+		switch {
+		case !inAssignedVehiclesBlock && strings.HasPrefix(line, "player_vehicles : "+assignedVehiclesBlock.Id):
+			push(line)
+			inAssignedVehiclesBlock = true
+
+		case inAssignedVehiclesBlock && line == "}":
+			push(line)
+			inAssignedVehiclesBlock = false
+
+		case inAssignedVehiclesBlock:
+			switch {
+			case teleport && strings.HasPrefix(line, " stored_vehicle_placement:"):
+				push(" stored_vehicle_placement: (" + location + ") " + rot)
+
+			case hasTrailer:
+				switch {
+				case attachTrailer && line == " stored_trailer_attached: false":
+					push(" stored_trailer_attached: true")
+
+				case shouldTrailerStraighten && strings.HasPrefix(line, " stored_trailer_placements["):
+					push(strings.Split(line, ") (")[0] + ") " + truckRot)
+
+				default:
+					push(line)
+				}
+
+			default:
+				push(line)
+			}
+
+		case shouldOverrideTrailer && strings.HasPrefix(line, " nav_node_position:"):
+			push(" nav_node_position: (0, 0, 0)")
+
+		case strings.HasPrefix(line, " trailer_body_wear:"),
+			strings.HasPrefix(line, " trailer_body_wear_unfixable:"),
+			strings.HasPrefix(line, " chassis_wear:"),
+			strings.HasPrefix(line, " chassis_wear_unfixable:"),
+			strings.HasPrefix(line, " engine_wear:"),
+			strings.HasPrefix(line, " engine_wear_unfixable:"),
+			strings.HasPrefix(line, " transmission_wear:"),
+			strings.HasPrefix(line, " transmission_wear_unfixable:"),
+			strings.HasPrefix(line, " cabin_wear:"),
+			strings.HasPrefix(line, " cabin_wear_unfixable:"),
+			strings.HasPrefix(line, " wheels_wear:"),
+			strings.HasPrefix(line, " wheels_wear_unfixable:"):
+			push(strings.Split(line, ":")[0] + ": 0")
+
+		case strings.HasPrefix(line, " wheels_wear["),
+			strings.HasPrefix(line, " wheels_wear_unfixable["):
+			continue
+
+		case refuel && i >= 7 && strings.HasPrefix(line, " fuel_relative:") && strings.Contains(siiArray[i-7], truckNameless):
+			push(" fuel_relative: " + refuelLevel)
+		default:
+			push(line)
 		}
 	}
 
-	return strings.Join(siiArray, "\n"), nil
+	return sb.String()
 }

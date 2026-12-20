@@ -20,11 +20,21 @@ type Keybinds struct {
 	Quicksave string `yaml:"quicksave" default:"-"`
 }
 
+type Features struct {
+	AttachTrailer bool `yaml:"attach_trailer" default:"true"`
+
+	Refuel         bool    `yaml:"refuel" default:"false"`
+	RefuelRelative float64 `yaml:"refuel_relative" default:"1"`
+
+	Teleport bool `yaml:"teleport" default:"true"`
+}
+
 type Configuration struct {
 	Debug bool `yaml:"debug" default:"false"`
 	Auto  bool `yaml:"auto" default:"false"`
 
 	Keybinds Keybinds `yaml:"keybinds"`
+	Features Features `yaml:"features"`
 }
 
 func getConfigPath() string {
@@ -36,21 +46,19 @@ func getConfigPath() string {
 }
 
 func Init() error {
-	file, err := os.ReadFile(getConfigPath())
-	if err != nil {
+	config = &Configuration{}
+	defaults.Set(config)
+	if file, err := os.ReadFile(getConfigPath()); err != nil {
 		if os.IsNotExist(err) {
-			config = &Configuration{}
-			defaults.Set(config)
-			WriteToDisk()
-			return nil
 		} else {
 			return err
 		}
+	} else {
+		if err := yaml.Unmarshal(file, &config); err != nil {
+			return err
+		}
 	}
-
-	if err := yaml.Unmarshal(file, &config); err != nil {
-		return err
-	}
+	WriteToDisk()
 
 	return nil
 }

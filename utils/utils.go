@@ -6,7 +6,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/charmbracelet/log"
+	"charm.land/log/v2"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -16,35 +16,28 @@ func FormatPath(path string, parentPath string) string {
 
 func IsFile(path string) bool {
 	s, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	if s.IsDir() {
-		return false
-	}
-	return true
+	return err == nil && !s.IsDir()
 }
 
 func IsDir(path string) bool {
 	s, err := os.Stat(path)
-	if err != nil {
-		return false
-	}
-	if s.IsDir() {
-		return true
-	}
-	return false
+	return err == nil && s.IsDir()
 }
 
 func GetDocumentsPath() (string, error) {
-	key, _, err := registry.CreateKey(registry.CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", registry.ALL_ACCESS)
+	key, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders`, registry.QUERY_VALUE)
+	if err != nil {
+		return "", err
+	}
+	defer key.Close()
+
+	path, _, err := key.GetStringValue("Personal")
 	if err != nil {
 		return "", err
 	}
 
-	defer key.Close()
-	path, _, _ := key.GetStringValue("Personal")
-	path = strings.TrimSpace(strings.Replace(path, "%USERPROFILE%", os.Getenv("USERPROFILE"), -1))
+	path = strings.ReplaceAll(path, "%USERPROFILE%", os.Getenv("USERPROFILE"))
+	path = strings.TrimSpace(path)
 
 	return path, nil
 }
@@ -63,7 +56,7 @@ func HandleError(err error) {
 }
 
 func FindOne[T any](slice []T, filter func(*T) bool) (element *T) {
-	for i := 0; i < len(slice); i++ {
+	for i := range slice {
 		if filter(&slice[i]) {
 			return &slice[i]
 		}
@@ -75,7 +68,7 @@ func FindOne[T any](slice []T, filter func(*T) bool) (element *T) {
 func Filter[T any](slice []T, filter func(*T) bool) []*T {
 	var ret []*T = make([]*T, 0)
 
-	for i := 0; i < len(slice); i++ {
+	for i := range slice {
 		if filter(&slice[i]) {
 			ret = append(ret, &slice[i])
 		}
